@@ -1,0 +1,71 @@
+# Build-and-pack only: the test suite runs on Travis (.travis.yml).
+name: seal-build
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.20'
+          cache: false
+      - name: Build
+        working-directory: src
+        env:
+          GO111MODULE: 'off'
+          GOPATH: ${{ runner.temp }}/gopath
+        run: |
+          mkdir -p "$GOPATH/src/gopkg.in/go-jose"
+          cp -a "$GITHUB_WORKSPACE/src" "$GOPATH/src/gopkg.in/go-jose/go-jose.v2"
+          cd "$GOPATH/src/gopkg.in/go-jose/go-jose.v2"
+          git clone -q --depth 1 -b v0.16.0 https://go.googlesource.com/crypto "$GOPATH/src/golang.org/x/crypto"
+          git clone -q --depth 1 -b v2.2.6 https://github.com/alecthomas/kingpin "$GOPATH/src/gopkg.in/alecthomas/kingpin.v2"
+          go get -d ./...
+          go build ./...
+      - name: Pack module zip
+        run: |
+          # Zip a copy of the tree without the .github dir this workflow adds
+          # (upstream ships no .github); CreateFromDir drops .git itself.
+          mkdir -p "$RUNNER_TEMP/zipsrc" "$RUNNER_TEMP/helper" dist
+          cp -a src/. "$RUNNER_TEMP/zipsrc/"
+          rm -rf "$RUNNER_TEMP/zipsrc/.github"
+          cd "$RUNNER_TEMP/helper"
+          cat > main.go <<'GO'
+          package main
+
+          import (
+          	"log"
+          	"os"
+
+          	"golang.org/x/mod/module"
+          	"golang.org/x/mod/zip"
+          )
+
+          func main() {
+          	m := module.Version{Path: os.Args[1], Version: os.Args[2]}
+          	f, err := os.Create(os.Args[4])
+          	if err != nil {
+          		log.Fatal(err)
+          	}
+          	defer f.Close()
+          	if err := zip.CreateFromDir(f, m, os.Args[3]); err != nil {
+          		log.Fatal(err)
+          	}
+          }
+          GO
+          go mod init helper
+          go get golang.org/x/mod@v0.14.0
+          go run . github.com/go-jose/go-jose v2.6.2+incompatible "$RUNNER_TEMP/zipsrc" "$GITHUB_WORKSPACE/dist/v2.6.2+incompatible.zip"
+          unzip -l "$GITHUB_WORKSPACE/dist/v2.6.2+incompatible.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-module-zip
+          path: dist/v2.6.2+incompatible.zip
+          if-no-files-found: error
